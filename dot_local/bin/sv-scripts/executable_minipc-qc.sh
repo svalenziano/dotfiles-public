@@ -365,7 +365,17 @@ if [[ $RUN_MEM == 1 ]] && have memtester; then
   AVAIL_MB=$(awk '/MemAvailable/{printf "%d", $2/1024}' /proc/meminfo)
   TEST_MB=$(( AVAIL_MB * 60 / 100 ))
   echo "  Testing ${TEST_MB} MB (60% of free RAM), 1 pass. Roughly 1–3 min per GB..."
-  if memtester "${TEST_MB}M" 1 > "$OUT/memtester.txt" 2>&1; then
+  # memtester draws a progress spinner with backspaces, which bloats a saved
+  # log to ~2 MB. Keep the raw output only long enough to clean it up.
+  memtester "${TEST_MB}M" 1 > "$OUT/memtester.raw" 2>&1; MRC=$?
+  tr '\b\r' '\n\n' < "$OUT/memtester.raw" \
+    | sed -E 's/[\\|/-]{2,}//g; s/[[:space:]]+$//' \
+    | grep -avE '^[[:space:]]*((setting|testing)[[:space:]]*)?[0-9]*[[:space:]]*$' \
+    | grep -av '^[\\|/-]$' \
+    | awk 'held != "" { print held " " $0; held = ""; next } /^  .*:$/ { held = $0; next } { print } END { if (held != "") print held }' \
+    > "$OUT/memtester.txt"
+  rm -f "$OUT/memtester.raw"
+  if (( MRC == 0 )) && ! grep -q "FAILURE" "$OUT/memtester.txt"; then
     pass "memtester: ${TEST_MB} MB passed"
   else
     fail "memtester reported errors — bad RAM likely (see memtester.txt)"
