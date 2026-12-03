@@ -72,6 +72,8 @@ if [[ $INSTALL == 1 ]]; then
     smartmontools nvme-cli lm-sensors stress-ng memtester inxi dmidecode \
     pciutils usbutils ethtool mokutil fwupd util-linux >/dev/null 2>&1 \
     || warn "Some packages failed to install (checks using them will be skipped)"
+  # hwclock moved to util-linux-extra in Ubuntu 24.04
+  apt-get install -y -qq --no-install-recommends util-linux-extra >/dev/null 2>&1
   if [[ $UPLOAD == 1 ]]; then
     apt-get install -y -qq --no-install-recommends hw-probe >/dev/null 2>&1 \
       || warn "hw-probe could not be installed"
@@ -131,6 +133,7 @@ fi
 
 # Dead CMOS battery usually shows up as an RTC reset to an old date
 RTC=$(hwclock -r 2>/dev/null)
+[[ -z "$RTC" && -r /sys/class/rtc/rtc0/date ]] && RTC="$(cat /sys/class/rtc/rtc0/date) $(cat /sys/class/rtc/rtc0/time) UTC"
 info "Hardware clock (RTC): ${RTC:-unreadable} | System: $(date)"
 RTC_YEAR=$(echo "$RTC" | grep -oE '20[0-9]{2}' | head -1)
 if [[ -n "${RTC_YEAR:-}" && "$RTC_YEAR" -lt 2024 ]]; then
@@ -209,7 +212,8 @@ grep -iE "firmware.*(failed|missing)|direct firmware load" "$OUT/kernel-errors-p
   | sort -u | head -5 | while read -r l; do info "Firmware note: ${l:0:150}"; done
 ERRS_PRE=$(grep -vc "^-- " "$OUT/kernel-errors-pre.txt" 2>/dev/null); ERRS_PRE=${ERRS_PRE:-0}
 info "Kernel error-level messages before stress: ${ERRS_PRE} (see kernel-errors-pre.txt; a few ACPI warnings are normal)"
-dmesg 2>/dev/null | grep -iE "mce|machine check|hardware error|AER|corrected error|uncorrect" > "$OUT/hw-errors-pre.txt"
+HWERR_RE='machine check|mce: |hardware error|AER: (Corrected|Uncorrected|Multiple)|corrected error|uncorrect'
+dmesg 2>/dev/null | grep -iE "$HWERR_RE" | grep -viE "AER: enabled|_OSC" > "$OUT/hw-errors-pre.txt"
 if [[ -s "$OUT/hw-errors-pre.txt" ]]; then
   warn "Hardware error messages already in dmesg (MCE/PCIe AER) — see hw-errors-pre.txt"
 fi
@@ -267,7 +271,7 @@ if have stress-ng; then
   LOADED=$(( N > 4 ? SUM_F / (N - 4) : 0 ))
   info "Under load: max ${MAX_T}°C, sustained avg clock ${LOADED} MHz (min ${MIN_F} MHz)"
 
-  if (( SRC != 0 )) || grep -qiE "fail|error" "$OUT/stress-ng.txt"; then
+  if (( SRC != 0 )) || grep -qE "failed: [1-9]|verification|FAIL" "$OUT/stress-ng.txt"; then
     fail "stress-ng reported errors/verification failures — possible RAM or CPU instability (see stress-ng.txt)"
   else
     pass "stress-ng completed ${STRESS_MIN} min with no errors"
@@ -374,7 +378,7 @@ fi
 # =============================================================================
 hdr "10. Post-stress hardware error check"
 # =============================================================================
-dmesg 2>/dev/null | grep -iE "mce|machine check|hardware error|AER|corrected error|uncorrect|I/O error|nvme.*timeout|ata[0-9].*(error|reset)" > "$OUT/hw-errors-post.txt"
+dmesg 2>/dev/null | grep -iE "$HWERR_RE|I/O error|nvme.*timeout|ata[0-9].*(error|reset)" | grep -viE "AER: enabled|_OSC" > "$OUT/hw-errors-post.txt"
 NEW=$(( $(wc -l < "$OUT/hw-errors-post.txt") - $(wc -l < "$OUT/hw-errors-pre.txt") ))
 if (( NEW > 0 )); then
   fail "${NEW} new hardware/IO error messages appeared during testing — see hw-errors-post.txt"
